@@ -7,10 +7,12 @@ Fitness of a variant (lower is better, 0 = perfect):
 """
 import argparse
 import contextlib
+import difflib
 import io
 import logging
 import random
-import signal
+import sys
+import time
 
 # From jMetalpy
 from jmetal.operator.selection import BinaryTournamentSelection
@@ -23,7 +25,7 @@ from rust.modification.Constraint import Constraint, ConstraintChecker
 
 # Evaluators (adjust these two paths if the files live elsewhere)
 from rust.visitors.TypeChecker import TypeChecker
-from rust.visitors.Simulator import Simulator
+from rust.visitors.Simulators import Simulator
 
 # Repair framework
 from repair.framework.cresult import CResult
@@ -39,7 +41,7 @@ from repair.framework.repairedga import (RepairedGeneticAlgorithm,
 
 logging.getLogger("jmetal").setLevel(logging.WARNING)   # hide jMetal's [DEBUG] lines
 
-SIMULATION_TIMEOUT = 5   # seconds a variant may run in the Simulator (SIGALRM: Linux/macOS only)
+SIMULATION_TIMEOUT = 5   # seconds a variant may run in the Simulator
 
 
 class StoppingByEvaluationORFitness(StoppingByEvaluations):
@@ -61,21 +63,23 @@ class StoppingByEvaluationORFitness(StoppingByEvaluations):
         return self.evaluations >= self.max_evaluations or self.fitness <= self.target_fitness
 
 
-def _timeout_handler(signum, frame):
-    raise TimeoutError("simulation timed out")
-
-
 def simulate(ast):
     """Run the program in the Simulator and return its final variables as {name: comparable value}."""
     printer = RustASTPrinter()
-    signal.signal(signal.SIGALRM, _timeout_handler)
-    signal.alarm(SIMULATION_TIMEOUT)
+    deadline = time.time() + SIMULATION_TIMEOUT
+
+    def stop_when_too_slow(frame, event, arg):               # called on every executed line
+        if time.time() > deadline:
+            raise TimeoutError("simulation timed out")
+        return stop_when_too_slow
+
+    sys.settrace(stop_when_too_slow)
     try:
         with contextlib.redirect_stdout(io.StringIO()):      # the Simulator prints while it runs
             simulator = Simulator(memory={}, stack={})
             simulator.visit(ast)
     finally:
-        signal.alarm(0)
+        sys.settrace(None)
     return {name: value.accept(printer) if hasattr(value, "accept") else value
             for name, value in simulator.stack.items()}
 
@@ -156,12 +160,26 @@ if __name__ == "__main__":
     program = RProgram(args.project_path, config=config)
     program.operators = [RustSwapOperator, RustReplacementOperator]
 
-    # Evaluation = TypeChecker + Simulator (instead of running the test command)
-    original = program.contents[args.target_file]
-    reference = simulate(original)                       # the behaviour every variant has to keep
-    print("original program (type errors, behaviour differences):", score(original, reference))
-    program.evaluate_solution = lambda patch, test_command: CResult(
-        "SUCCESS", sum(score(patch.get_ast(args.target_file), reference)))
+    # --- TypeChecker + Simulator evaluation: switched off while they are unfinished.
+    # --- To turn it back on, uncomment these lines and delete the placeholder below.
+    # original = program.contents[args.target_file]
+    # reference = simulate(original)                     # the behaviour every variant has to keep
+    # print("original program (type errors, behaviour differences):", score(original, reference))
+    # program.evaluate_solution = lambda patch, test_command: CResult(
+    #     "SUCCESS", sum(score(patch.get_ast(args.target_file), reference)))
+
+    # --- Placeholder fitness (same as testing.py --dry-run): source lines changed vs. the original.
+    # --- It only gives the GA numbers to work with; it means nothing for repair quality.
+    printer = RustASTPrinter()
+    original_lines = program.contents[args.target_file].accept(printer).splitlines()
+
+    def placeholder_fitness(patch, test_command):
+        new_lines = patch.get_ast(args.target_file).accept(printer).splitlines()
+        changed = sum(1 for line in difflib.unified_diff(original_lines, new_lines, lineterm="", n=0)
+                      if line[:1] in "+-" and line[:3] not in ("+++", "---"))
+        return CResult("SUCCESS", changed)
+
+    program.evaluate_solution = placeholder_fitness
 
     # Make a Problem
     problem = RProblem(program, scope_checker=unsafe_functions,
