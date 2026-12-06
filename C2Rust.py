@@ -1,41 +1,48 @@
 """
-Automated program repair ::
+Automated program repair for Rust (AST-level GA)
+
+Fitness of a variant (lower is better, 0 = perfect):
+    type errors found by the TypeChecker
+  + variables whose final value differs from the original program, run in the Simulator
 """
 import argparse
+import contextlib
+import difflib
+import io
 import logging
-# For pyggi default program + repair
-from repair.pyggi.tree.xml_engine import XmlEngine
-from repair.pyggi.tree.tree import StmtReplacement, StmtInsertion, StmtDeletion  # Default Python program support
+import random
+import sys
+import time
+
 # From jMetalpy
-from jmetal.algorithm.singleobjective import GeneticAlgorithm
 from jmetal.operator.selection import BinaryTournamentSelection
 from jmetal.util.termination_criterion import StoppingByEvaluations
-# For modified program + repair
-from repair.framework.cprogram import CProgram
-from repair.framework.cproblem import CProblem
-from repair.framework.mutation import PyGGiMutation
-from repair.framework.crossover import PyGGiCrossover
-# Custom Operators
-#from repairCode.operators import CGateReplacement, CGateInsertion, CGateDeletion
 
+# Rust AST side
+from rust.visitors.Printers import RustASTPrinter
+from rust.nodes.TopLevel import FunctionDefinition
+from rust.modification.Constraint import Constraint, ConstraintChecker
 
-class MyXmlEngine(XmlEngine):
-    """
-    PyGGI uses its own engine. Then, it allows customizing some
-    functionalities of engine classes through the use of subclasses.
-    Subclass for XmlEngine
-    """
+# Evaluators (adjust these two paths if the files live elsewhere)
+from rust.visitors.TypeChecker import TypeChecker
+from rust.visitors.Simulators import Simulator
 
-    @classmethod
-    def process_tree(cls, tree, tags):
-        """
-        Not used!!
-        process_tree is used to customize AST for PyGGI
-           select_tags removes all tags which are not in the tags list
-        """
-        stmt_tags = tags
-        cls.select_tags(tree, keep=stmt_tags)
-        cls.rotate_newlines(tree)
+# Repair framework
+from repair.framework.cresult import CResult
+from repair.framework.rprogram import RProgram
+from repair.framework.rproblem import RProblem
+from repair.framework.operators import RustSwapOperator, RustReplacementOperator
+from repair.framework.rmutation import RustMutation
+from repair.framework.rcrossover import RustSubtreeCrossover
+from repair.framework.pairchecker import SameFunction, SameNodeType, AllOf
+from repair.framework.repairedga import (RepairedGeneticAlgorithm,
+                                         LoggingGeneticAlgorithm,
+                                         TopKSelectorGeneticAlgorithm)
+
+logging.getLogger("jmetal").setLevel(logging.WARNING)   # hide jMetal's [DEBUG] lines
+
+SIMULATION_TIMEOUT = 5   # seconds a variant may run in the Simulator
+
 
 class StoppingByEvaluationORFitness(StoppingByEvaluations):
     """
@@ -43,77 +50,174 @@ class StoppingByEvaluationORFitness(StoppingByEvaluations):
     Default Target Fitness is 0
     """
     def __init__(self, max_evaluations: int, target_fitness: float = 0):
-        super(StoppingByEvaluationORFitness, self).__init__(target_fitness)
+        super().__init__(max_evaluations)
         self.target_fitness = target_fitness
-        self.max_evaluations = max_evaluations
-        self.evaluations = 0
         self.fitness = 1000000
 
     def update(self, *args, **kwargs):
         self.evaluations = kwargs["EVALUATIONS"]
-        self.fitness     = kwargs["SOLUTIONS"].objectives[0]
+        self.fitness = kwargs["SOLUTIONS"].objectives[0]
 
     @property
     def is_met(self):
         return self.evaluations >= self.max_evaluations or self.fitness <= self.target_fitness
 
 
+def simulate(ast):
+    """Run the program in the Simulator and return its final variables as {name: comparable value}."""
+    printer = RustASTPrinter()
+    deadline = time.time() + SIMULATION_TIMEOUT
+
+    def stop_when_too_slow(frame, event, arg):               # called on every executed line
+        if time.time() > deadline:
+            raise TimeoutError("simulation timed out")
+        return stop_when_too_slow
+
+    sys.settrace(stop_when_too_slow)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):      # the Simulator prints while it runs
+            simulator = Simulator(memory={}, stack={})
+            simulator.visit(ast)
+    finally:
+        sys.settrace(None)
+    return {name: value.accept(printer) if hasattr(value, "accept") else value
+            for name, value in simulator.stack.items()}
+
+
+def score(ast, reference):
+    """Return (type errors, behaviour differences) of a program; (0, 0) is a perfect variant."""
+    # type correctness
+    checker = TypeChecker({})
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):      # the checker prints every error it finds
+            checker.visit(ast)
+        type_errors = checker.error_count
+    except Exception:
+        type_errors = checker.error_count + 1                # the checker crashed on this variant
+
+    # functional correctness: same final values as the original program
+    try:
+        final = simulate(ast)
+        differences = sum(1 for name, value in reference.items() if final.get(name) != value)
+    except Exception:
+        differences = len(reference) + 1                     # crashed / timed out: worse than any mismatch
+    return type_errors, differences
+
 
 def parser_generator():
-    parser = argparse.ArgumentParser(description='PYGGI Bug Repair Example')
-    parser.add_argument('--project_path', type=str,   default='Benchmarks/aggregate/')
-    #parser.add_argument('--project_path', type=str,   default='Benchmark/vqo_small_circuit_ex')
-    parser.add_argument('--algorithm',    type=str,   default='ga')
-    parser.add_argument('--epoch',        type=int,   default=1,            help='total epoch(default: 1)')
-    parser.add_argument('--iter',         type=int,   default=50,           help='total iterations per epoch(default: 100)')
-    parser.add_argument('--pop',          type=int,   default=8,            help='population size(default: 10)')
-    parser.add_argument('--mutation',     type=float, default=1,            help='mutation rate(default: 0.1)')
-    parser.add_argument('--crossover',    type=float, default=1,            help='crossover rate(default: 0.9)')
-    parser.add_argument('--sel',          type=str,   default='tournament', help='selection operator(default: tournament)')
-    parser.add_argument('--tags',         type=str,   default='[]',         help='XML tags (default: [])')
-    parser.add_argument('--operators',    type=str,   default='[]',         help='Operators (default: [])')
-    parser.add_argument('--targetfitness', type=str,   default='0',         help='Target Fitness (default: 0)')
-    return parser.parse_args()
-
+    parser = argparse.ArgumentParser(description='Rust AST Bug Repair')
+    parser.add_argument('--project_path', type=str, default='Benchmarks/avl/',
+                        help='PyGGI project folder (default: Benchmarks/avl/)')
+    parser.add_argument('--target_file',  type=str, default='avl.rs',
+                        help='Rust file inside the project folder (default: avl.rs)')
+    parser.add_argument('--algorithm',    type=str, default='ga')
+    parser.add_argument('--ga_class',     type=str, default='topk',
+                        choices=['repaired', 'logging', 'topk'],
+                        help='Repaired GA variant (default: topk)')
+    parser.add_argument('--iter',         type=int, default=50,  help='max evaluations (default: 50)')
+    parser.add_argument('--pop',          type=int, default=8,   help='population size, even (default: 8)')
+    parser.add_argument('--mutation',     type=float, default=1, help='mutation probability (default: 1)')
+    parser.add_argument('--crossover',    type=float, default=1, help='crossover probability (default: 1)')
+    parser.add_argument('--pair_check',   type=str, default='function+type',
+                        choices=['none', 'function', 'function+type'],
+                        help='which nodes may be swapped / exchanged together')
+    parser.add_argument('--targetfitness', type=float, default=0, help='Target Fitness (default: 0)')
+    parser.add_argument('--seed',         type=int, default=None,
+                        help='no seed -> a random one (printed)')
+    args = parser.parse_args()
+    if args.pop < 2 or args.pop % 2:
+        parser.error("--pop must be an even number >= 2 (crossover makes 2 children per pair)")
+    return args
 
 
 if __name__ == "__main__":
     args = parser_generator()
-    # Make a Program
-    print("projpath:",args.project_path)
-    program = CProgram(args.project_path)
-    program.operators = args.operators  # Need to parse args into a list
-    program.operators = [StmtDeletion, StmtInsertion, StmtReplacement]
-    #program.operators = [CGateInsertion]
-    program.tags = args.tags
-    # Make a Problem
 
-    problem = CProblem(program, number_of_variables=1)
-    # Fault Localization (Future) / Check for correctness (Future)
+    if args.seed is None:
+        seed = random.randrange(2 ** 32)
+        print(f"seed = {seed}")
+    else:
+        seed = args.seed
+    rng = random.Random(seed)
+
+    # Which pairs of nodes may be swapped (mutation) or exchanged (crossover)
+    if args.pair_check == "none":
+        pair_checker = None
+    elif args.pair_check == "function":
+        pair_checker = SameFunction()
+    else:
+        pair_checker = AllOf(SameFunction(), SameNodeType())
+
+    # Eligibility: any marked expression, but only inside unsafe functions
+    unsafe_functions = ConstraintChecker([
+        Constraint(FunctionDefinition, "is_unsafe", True),
+    ])
+
+    # Make a Program (parses the Rust file into the AST)
+    print("projpath:", args.project_path)
+    config = {"target_files": [args.target_file],
+              "test_command": "cargo test"}              # not run: the evaluation is replaced below
+    program = RProgram(args.project_path, config=config)
+    program.operators = [RustSwapOperator, RustReplacementOperator]
+
+    # --- TypeChecker + Simulator evaluation: switched off while they are unfinished.
+    # --- To turn it back on, uncomment these lines and delete the placeholder below.
+    # original = program.contents[args.target_file]
+    # reference = simulate(original)                     # the behaviour every variant has to keep
+    # print("original program (type errors, behaviour differences):", score(original, reference))
+    # program.evaluate_solution = lambda patch, test_command: CResult(
+    #     "SUCCESS", sum(score(patch.get_ast(args.target_file), reference)))
+
+    # --- Placeholder fitness (same as testing.py --dry-run): source lines changed vs. the original.
+    # --- It only gives the GA numbers to work with; it means nothing for repair quality.
+    printer = RustASTPrinter()
+    original_lines = program.contents[args.target_file].accept(printer).splitlines()
+
+    def placeholder_fitness(patch, test_command):
+        new_lines = patch.get_ast(args.target_file).accept(printer).splitlines()
+        changed = sum(1 for line in difflib.unified_diff(original_lines, new_lines, lineterm="", n=0)
+                      if line[:1] in "+-" and line[:3] not in ("+++", "---"))
+        return CResult("SUCCESS", changed)
+
+    program.evaluate_solution = placeholder_fitness
+
+    # Make a Problem
+    problem = RProblem(program, scope_checker=unsafe_functions,
+                       pair_checker=pair_checker, rng=rng)
+
+    mutation = RustMutation(probability=args.mutation, operators=program.operators,
+                            scope_checker=unsafe_functions, pair_checker=pair_checker, rng=rng)
+    crossover = RustSubtreeCrossover(probability=args.crossover, scope_checker=unsafe_functions,
+                                     pair_checker=pair_checker, rng=rng)
 
     # Choose which algorithm
     if args.algorithm == 'ga':
-        # Genetic Algorithm
-        algorithm = GeneticAlgorithm(problem,
-                                     population_size=args.pop,
-                                     offspring_population_size=args.pop,
-                                     mutation=PyGGiMutation(args.mutation),
-                                     crossover=PyGGiCrossover(args.crossover),
-                                     selection=BinaryTournamentSelection(),
-                                     termination_criterion=StoppingByEvaluationORFitness(max_evaluations=args.iter, target_fitness=0))
-        # TODO StoppingByEvaluationORFitness
+        GA_CLASSES = {"repaired": RepairedGeneticAlgorithm,
+                      "logging": LoggingGeneticAlgorithm,
+                      "topk": TopKSelectorGeneticAlgorithm}
+        ga_arguments = dict(
+            problem=problem,
+            population_size=args.pop,
+            offspring_population_size=args.pop,
+            mutation=mutation,
+            crossover=crossover,
+            selection=BinaryTournamentSelection(),
+            termination_criterion=StoppingByEvaluationORFitness(
+                max_evaluations=args.iter, target_fitness=args.targetfitness))
+        if args.ga_class == "topk":
+            ga_arguments["k"] = max(1, args.pop // 2)   # K + offspring >= population
+        algorithm = GA_CLASSES[args.ga_class](**ga_arguments)
     else:
-        # Invalid Algorithm
         raise Exception('Invalid Algorithm')
+
     # Run the algorithm
     algorithm.run()
-    #solution = algorithm.get_result()
-    # Access the best solution from the algorithm's solutions (if it exists)
-    solution = algorithm.solutions[0] if algorithm.solutions else None
 
-    EditList = algorithm.solutions
-    print("EditList\n" , EditList)
+    best = algorithm.result() if hasattr(algorithm, "result") else algorithm.get_result()
+    best = best[0] if isinstance(best, list) else best
+
     print("======================RESULT======================")
-    print(solution)
-    print(solution.program)
+    print(f"{best.attributes.get('label', '?')}  fitness: {best.objectives[0]}")
+    print("edits:", best.edit_list)
+    print(best.get_ast(args.target_file).accept(RustASTPrinter()))
     program.remove_tmp_variant()
