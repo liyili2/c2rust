@@ -1,14 +1,74 @@
+import copy
 from types import NoneType
-from rust.nodes.Block import *
-from rust.nodes.Expression import FunctionCallExpression
+from rust.parser.RustVisitor import RustVisitor
+# from rust.nodes.Block import *
+from rust.nodes.Expression import *
 from rust.nodes.TopLevel import *
-from rust.nodes.utils import *
+from rust.nodes.Struct import *
+from rust.nodes.Func import *
+from rust.nodes.Statement import *
+from rust.nodes.Type import *
+# from rust.nodes.utils import *
+# Focus on fixing/rewriting the type check for now, and making it into a visitor pattern as well.
+# do full pipeline testing
 
-class TypeChecker:
+class TypeEnv:
     def __init__(self):
-        self.env = TypeEnv()
+        self.builtin_function_names = ["as_ref", "unwrap"]
+        self.scopes = [{}]
+        self.function_env = {}
+        for f in self.builtin_function_names:
+            self.function_env[f] = {
+            "kind": "function",
+            "param_types": [],
+            "return_type": None
+        }
+
+    def enter_scope(self):
+        self.scopes.append({})
+
+    def exit_scope(self):
+        self.scopes.pop()
+
+    def declare(self, name, typ, mutable=False, isSafelyWrapped=False):
+        self.scopes[-1][name] = {
+            "type": typ,
+            "owned": True,
+            "borrowed": False,
+            "mutable": mutable,
+            "isSafelyWrapped": isSafelyWrapped,
+        }
+
+    def wrapSafe(self, name, isSafelyWrapped):
+        self.scopes[-1][name]["isSafelyWrapped"] = isSafelyWrapped
+
+    def lookup(self, name):
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope[name]
+        raise Exception(f"Undefined variable '{name}'")
+
+    def declare_function(self, name, param_types, return_type):
+        self.function_env[name] = {
+            "kind": "function",
+            "param_types": param_types,
+            "return_type": return_type
+        }
+
+    def lookup_function(self, name):
+        if name in self.function_env:
+            return self.function_env[name]
+        raise Exception(f"Undefined function '{name}'")
+
+    def top(self):
+        return self.scopes[-1]
+
+
+class TypeChecker(RustVisitor):
+    def __init__(self, type_environment: dict):
+        self.env = TypeEnv() # copy.deepcopy(type_environment) # treat it as just a dictionary
         self.symbol_table = {}
-        self.error_count = 0
+        self.error_count = 0 # error counts serve as the score? won't increase if an error does not occur
         self.errors = []
         self.reports = []
         self.root = None
@@ -32,38 +92,38 @@ class TypeChecker:
         return expected == actual
 
     def generic_visit(self, node):
-        raise NotImplementedError(f"No visit_{type(node).__name__} method defined.")
+        raise NotImplementedError(f"No visit{type(node).__name__} method defined.")
 
-    def visit_StructField(self, node):
-        if isinstance(node.declarationInfo._dtype, PointerType):
+    def visitStructField(self, node: StructField):
+        if isinstance(node.type(), PointerType):
             self.error(node, "raw pointer usage in a struct field")
 
-    def visit_TopLevelVarDef(self, node):
+    def visitTopLevelVarDef(self, node):
         if node.def_kind:
             isUnion = str.__eq__(node.def_kind, "union")
             self.env.declare(name=node.declarationInfo._name,
                              typ=StructType(name=node.declarationInfo._name, fields=node._fields, isUnion=isUnion))
 
-    def visit_Expression(self, node):
+    def visitExpression(self, node):
         return self.visit(node.expression)
 
-    def visit_InterfaceDef(self, node):
+    def visitInterfaceDef(self, node):
         for item in node.functions:
             self.visit(item)
 
-    def visit_Attribute(self, node):
+    def visitAttribute(self, node):
         pass
 
-    def visit_SafeWrapper(self, node):
+    def visitSafeWrapper(self, node):
         pass
 
-    def visit_FunctionDef(self, node: FunctionDefinition):
-        if node._is_unsafe:
-            self.error(node, "unsafe function definition", error_weight=len(node._body.stmts) / 10)
+    def visitFunctionDef(self, node: FunctionDefinition):
+        if node.is_unsafe():
+            self.error(node, "unsafe function definition", error_weight=int(len(node.body().stmts) / 10))
 
-        fn_name = node._identifier
-        param_types = [param.declarationInfo._dtype for param in node._params]
-        return_type = node._return_type or UnitType()
+        fn_name = node.identifier()
+        param_types = [param.type() for param in node.params()]
+        return_type = node.return_type() or UnitType()
 
         if self.env.top().get(fn_name) is None:
             self.env.top()[fn_name] = {
@@ -75,10 +135,10 @@ class TypeChecker:
             self.error(node, f"redefinition of function '{fn_name}'")
 
         self.env.enter_scope()
-        for i, param in enumerate(node._params):
-            param_name = param.declarationInfo._name
-            param_type = self.visit(param.declarationInfo._dtype)
-            is_mut = param._is_mutable
+        for i, param in enumerate(node.params()):
+            param_name = param.name()
+            param_type = self.visit(param.type())
+            is_mut = param.is_mutable()
             self.visit(param)
 
             if i == 0 and param_name == "self":
@@ -87,8 +147,8 @@ class TypeChecker:
 
                 if is_mut and not getattr(param_type, "mutable", False):
                     self.error(param, "`self` is marked mutable, but its type is not a mutable reference")
-                if is_mut and isinstance (param.declarationInfo._dtype, PointerType):
-                    self.error(node, f"raw pointer passed as argument to function {node.name}")
+                if is_mut and isinstance (param.type(), PointerType):
+                    self.error(node, f"raw pointer passed as argument to function {node.identifier()}")
 
             self.env.top()[param_name] = {
                 "type": param_type,
@@ -100,7 +160,7 @@ class TypeChecker:
         saved_return = getattr(self, "current_function_return", None)
         self.current_function_return = return_type
 
-        for stmt in node._body.getChildren():
+        for stmt in node.body().getChildren():
             self.visit(stmt)
 
         # if not isinstance(return_type, VoidType) and not self.body_has_terminating_return(node.body.getChildren()):
@@ -141,7 +201,7 @@ class TypeChecker:
         else:
             self.error(self, "unknown literal type")
 
-    def visit_Type(self, ctx):
+    def visitType(self, ctx):
         if not isinstance(ctx, str):
             type_str = ctx.getText()
         else:
@@ -167,20 +227,20 @@ class TypeChecker:
             return node.accept(self)
         return node
 
-    def visit_Program(self, node):
-        for item in node.items:
-            self.visit(item)
+    def visitProgram(self, node: Program):
+        for i in range(node.length()):
+            self.visit(node.exp(i))
 
-    def visit_WhileStmt(self, node):
-        cond_type = self.visit(node._condition)
+    def visitWhileStmt(self, node: WhileStmt):
+        cond_type = self.visit(node.condition())
         # self.visit(node.condition)
-        self.visit(node._body)
+        self.visit(node.body())
 
-    def visit_CastExpr(self, node: CastExpression):
-        if isinstance(node.expr, DereferenceExpr):
+    def visitCastExpr(self, node: CastExpression):
+        if isinstance(node.expression(), DereferenceExpr):
             self.error(node, "raw pointer dereference in a cast expression")
-        expr_type = self.visit(node.expr)
-        target_type = self.visit(node._type)
+        expr_type = self.visit(node.expression())
+        target_type = self.visit(node.type())
         if expr_type == target_type:
             return target_type
 
@@ -190,32 +250,32 @@ class TypeChecker:
 
         return target_type
 
-    def visit_Struct(self, node):
+    def visitStruct(self, node):
         if isinstance(node, TopLevel):
-            self.visit_StructDef(node)
+            self.visitStructDef(node)
         if isinstance(node, Statement):
-            self.visit_StructLiteral(node)
+            self.visitStructLiteral(node)
         else:
             return None
 
-    def visit_StructDef(self, node):
-        if isinstance(node._fields[0], StructLiteralField):
-            struct_type = self.visit(node._name)
+    def visitStructDef(self, node):
+        if isinstance(node.fields()[0], StructLiteralField):
+            struct_type = self.visit(node.name())
             info = self.env.lookup(struct_type)
             if not isinstance(info['type'], StructType):
                 self.error(node, f"{struct_type} is not a valid struct type")
                 return
 
-            field_types = info['type']._fields
+            field_types = info['type'].fields
             used_fields = set()
-            for field in node._fields:
-                field_name = field.declarationInfo._name
+            for field in node.fields():
+                field_name = field.name()
                 if field_name not in field_types:
                     # self.error(field, f"Field '{field_name}' is not defined in struct")
                     continue
 
                 expected_type = field_types[field_name]
-                actual_type = self.visit(field._value)
+                actual_type = self.visit(field.value())
                 if not self.is_type_compatible(expected_type, actual_type) and expected_type is not None:
                     pass
                     # self.error(field, f"Type mismatch for field '{field_name}': expected {expected_type}, got {actual_type}")
@@ -223,23 +283,23 @@ class TypeChecker:
         
         else:
             field_dict = {}
-            for field in node._fields:
+            for field in node.fields():
                 field_type = self.visit(field)
-                field_name = field.declarationInfo._name
+                field_name = field.name()
                 field_dict[field_name] = field_type
 
             self.env.declare(name=node._name, typ=StructType(name=node._name, fields=field_dict))
 
-    def visit_StructLiteral(self, node):
+    def visitStructLiteral(self, node):
         struct_type = self.visit(node.type_name)
         info = self.env.lookup(struct_type)
         if not isinstance(info['type'], StructType):
             self.error(node, f"{struct_type} is not a valid struct type")
             return
 
-        field_types = info['type']._fields
+        field_types = info['type'].fields
         used_fields = set()
-        for field in node._fields:
+        for field in node.fields():
             field_name = field._name
             if field_name not in field_types:
                 # self.error(field, f"Field '{field_name}' is not defined in struct")
@@ -258,84 +318,81 @@ class TypeChecker:
         #         self.error(node, f"Missing field '{mf}' in struct literal of type '{struct_type}'")
         return
 
-    def visit_StructLiteralField(self, node):
+    def visitStructLiteralField(self, node):
         pass
 
-    def visit_LetStmt(self, node):
+    def visitLetStmt(self, node):
         expr_types = []
-        for expr in node._values:
+        for expr in node.values():
             expr_types.append(self.visit(expr))
 
-        if node.is_destructuring():
-            if len(node._var_defs) != len(expr_types):
-                self.error(node, "number of group-let of values and targets do not match")
-                return
+        # if node.is_destructuring():
+        #     if len(node.var_defs()) != len(expr_types):
+        #         self.error(node, "number of group-let of values and targets do not match")
+        #         return
+        #
+        #     for var_def, expr_type in zip(node.var_defs(), expr_types):
+        #         declared_type = self.visit(var_def.type()) if var_def.type() else expr_type
+        #
+        #         self.env.declare(var_def.name(), declared_type)
+        #         self.symbol_table[var_def.name()] = declared_type
+        #         self._handle_borrowing(var_def, node.values()[0])
+        #
+        # else:
+        var_def = node.var_defs()[0]
+        expr_type = self.visit(expr_types[0])
 
-            for var_def, expr_type in zip(node._var_defs, expr_types):
-                declared_type = self.visit(var_def.declarationInfo._dtype) if var_def.declarationInfo._dtype else expr_type
-
-                self.env.declare(var_def.declarationInfo._name, declared_type)
-                self.symbol_table[var_def.declarationInfo._name] = declared_type
-                self._handle_borrowing(var_def, node._values[0])
-
+        if isinstance(var_def.type(), str):
+            var_def_type = self.visitType(var_def.type())
         else:
-            var_def = node._var_defs[0]
-            expr_type = self.visit(expr_types[0])
+            var_def_type = self.visit(var_def.type())
 
-            if isinstance(var_def.declarationInfo._dtype, str):
-                var_def_type = self.visit_Type(var_def.declarationInfo._dtype)
-            else:
-                var_def_type = self.visit(var_def.declarationInfo._dtype)
+        if var_def_type is None:
+            var_def_type = expr_type
 
-            if var_def_type is None:
-                var_def_type = expr_type
+        if isinstance(var_def_type, NoneType):
+            var_def_type = expr_type
+        self.detect_raw_pointer_definition(var_def.name(), var_def.type(), var_def.is_mutable())
 
-            if isinstance(var_def_type, NoneType):
-                var_def_type = expr_type
-            self.detect_raw_pointer_definition(var_def.declarationInfo._name, var_def.declarationInfo._dtype, var_def._is_mutable)
+        if isinstance(expr_type, NoneType):
+            expr_type = var_def_type
 
-            if isinstance(expr_type, NoneType):
-                expr_type = var_def_type
+        if (
+            node.values()[0] is not None and
+            not isinstance(expr_type, var_def_type.__class__) and
+            not isinstance(var_def_type, SafeNonNullWrapper) and
+            not node.values()[0].is_unsafe == True
+        ):
+            self.error(node, f"type of the value and target do not match: {(var_def_type.__class__)} and {(expr_type.__class__)}")
 
-            if (
-                node._values[0] is not None and
-                not isinstance(expr_type, var_def_type.__class__) and
-                not isinstance(var_def_type, SafeNonNullWrapper) and
-                not node._values[0].is_unsafe == True
-            ):
-                self.error(node, f"type of the value and target do not match: {(var_def_type.__class__)} and {(expr_type.__class__)}")
-
-            self.env.declare(var_def.declarationInfo._name, var_def_type, mutable=var_def._is_mutable)
-            self.symbol_table[var_def.declarationInfo._name] = var_def_type
-            self._handle_borrowing(var_def, node._values[0])
+        self.env.declare(var_def.name(), var_def_type, mutable=var_def.is_mutable())
+        self.symbol_table[var_def.name()] = var_def_type
+        self._handle_borrowing(var_def, node.values()[0])
 
     def detect_raw_pointer_definition(self, name, type, isMutable):
         if isinstance(type, PointerType) and isMutable:
             self.error(self, f"raw pointer definition: {name} = *mut {type.accept(self)}")
 
-    def visit_PointerType(self, node):
+    def visitPointerType(self, node):
         return self.visit(node.pointee_type)
 
-    def visit_DereferenceExpr(self, node):
+    def visitDereferenceExpression(self, node):
         self.error(node, f"unsafe pointer dereferencing {node.expression}", 2)
         return self.visit(node.expression)
 
-    def visit_SafeNonNullWrapper(self, node):
+    def visitSafeNonNullWrapper(self, node):
         return node
 
-    def visit_ByteLiteralExpr(self, node):
+    def visitByteLiteralExpr(self, node):
         return node
     
-    def visit_ArrayAccess(self, node):
+    def visitArrayAccess(self, node):
         return node
     
-    def visit_TopLevelVarDef(self, node):
-        return node
-    
-    def visit_BreakStmt(self, node):
+    def visitBreakStmt(self, node):
         pass
 
-    def visit_ContinueStmt(self, node):
+    def visitContinueStmt(self, node):
         pass
 
     def visitBinaryExpression(self, node: BinaryExpression):
@@ -348,16 +405,17 @@ class TypeChecker:
         if isinstance(node.right(), PointerType) or isinstance(node.right(), DereferenceExpr):
             self.error(node, "usage of raw pointers in a binary expression's right operand")
 
-        # print("visit_BinaryExpr", node.op, node.left, node.right)
+        # print("visitBinaryExpr", node.op, node.left, node.right)
         if isinstance(node.left(), FunctionCallExpression) or isinstance(node.right(), FunctionCallExpression):
             return
 
         if op in ['+', '-', '*', '/', '>>', '<<']:
             if isinstance(left, SignedIntType) and isinstance(right, SignedIntType):
-                return SignedIntType()
+
+                return SignedIntType(ptype="N/A")
             else:
                 # self.error(node, f"binary expression target and value type mismatch #1: {left} {op} {right}")
-                return SignedIntType()
+                return SignedIntType(ptype="N/A")
 
         elif op in ['==', '!=', '<', '>', '<=', '>=']:
             if type(left) == type(right) or isinstance(right, NoneType) or isinstance(left, NoneType):
@@ -383,7 +441,7 @@ class TypeChecker:
             self.error(node, f"Unknown binary operator: {op}")
             return SignedIntType()
 
-    def visit_Block(self, node):
+    def visitBlock(self, node):
         result_stmts = []
         if isinstance(node.stmts, Block):
             self.visit(node.stmts)
@@ -393,13 +451,13 @@ class TypeChecker:
             result_stmt = self.visit(stmt)
             result_stmts.append(result_stmt)
 
-    def visit_ExternBlock(self, node):
+    def visitExternBlock(self, node):
         pass
 
-    def visit_TypeAliasDecl(self, node):
+    def visitTypeAliasDecl(self, node):
         pass
 
-    def visit_CompoundAssignment(self, node):
+    def visitCompoundAssignment(self, node):
         target_type = self.visit(node._target)
         value_type = self.visit(node._value)
         target_name = self.get_expr_identifier(node._target)
@@ -412,7 +470,7 @@ class TypeChecker:
         # Check mutability
         if isinstance(node._target, IdentifierExpression):
             try:
-                target_info = self.env.lookup(node._target._name())
+                target_info = self.env.lookup(node._target.name())
             except Exception:
                 # self.error(node, "usage of undefined variable in compound assignment")
                 return
@@ -435,14 +493,14 @@ class TypeChecker:
     def _handle_borrowing(self, var_def, value_expr):
         if isinstance(value_expr, IdentifierExpression):
             try:
-                value_info = self.env.lookup(value_expr._name())
+                value_info = self.env.lookup(value_expr.name())
             except Exception:
                 # self.error(self, f"undefined variable: {value_expr.name}")
                 return
 
             if value_info:
                 if value_info["borrowed"]:
-                    self.error(self, f"usage of a borrowed variable {value_expr._name}")
+                    self.error(self, f"usage of a borrowed variable {value_expr.name()}")
                 # if not value_info["owned"]:
                 #     self.error(self, f"usage of a variable which ownership was moved: {value_expr.name}", 2)
                 value_info["owned"] = False
@@ -463,16 +521,16 @@ class TypeChecker:
 
     def get_expr_identifier(self,expr):
         if isinstance(expr, IdentifierExpression):
-            return expr._name()
+            return expr.name()
         elif isinstance(expr, DereferenceExpr):
-            return self.get_expr_identifier(expr.expr)
+            return self.get_expr_identifier(expr.expression())
         elif isinstance(expr, FieldAccessExpr):
-            receiver = expr.receiver
+            receiver = expr.receiver()
             return self.get_expr_identifier(receiver)
         elif isinstance(expr, Expression):
-            return self.get_expr_identifier(expr.expression)
+            return self.get_expr_identifier(expr)
 
-    def visit_Assignment(self, node):
+    def visitAssignStmt(self, node):
         try:
             if self.get_expr_identifier(node._target) is not None:
                 info = self.env.lookup(self.get_expr_identifier(node._target))
@@ -499,7 +557,7 @@ class TypeChecker:
 
         if isinstance(node._value, IdentifierExpression):
             try:
-                value_info = self.env.lookup(node._value._name())
+                value_info = self.env.lookup(node._value.name())
             except Exception:
                 # self.error(node, f"undefined variable in assignment value : {self.get_expr_identifier(node.target)} = {self.get_expr_identifier(node.value)}")
                 value_info = None
@@ -529,13 +587,13 @@ class TypeChecker:
                 "owned": True, "borrowed": False, "mutable": info["mutable"]}
         return
 
-    def visit_LoopStmt(self, node):
+    def visitLoopStmt(self, node):
         self.visit(node._body)
 
-    def visit_UnaryExpr(self, node):
+    def visitUnaryExpr(self, node):
         pass
 
-    def visit_IfStmt(self, node):
+    def visitIfStmt(self, node):
         self.visit(node._condition)
         self.visit(node._then_branch)
         if node._else_branch is not None:
@@ -545,67 +603,67 @@ class TypeChecker:
     def check_iterable_type(self, node):
         return True
 
-    def visit_ForStmt(self, node):
+    def visitForStmt(self, node):
         for stmt in node._body.getChildren():
             self.visit(stmt)
         return True
 
-    def visit_RangeExpression(self, node):
+    def visitRangeExpression(self, node):
         return RangeExpression(node.initial, node.last)
 
-    def visit_ReturnStmt(self, node):
+    def visitReturnStmt(self, node):
         if node._value is None:
             return_type = "unit"
         else:
             return_type = self.visit(node._value)
         return return_type
 
-    def visit_FunctionCall(self, node):
-        if isinstance(node, Expression):
-            func_info = self.env.lookup_function(node.callee)
+    def visitFunctionCall(self, node):
+        if isinstance(node, FunctionCallExpression):
+            func_info = self.env.lookup_function(node.callee())
             if not func_info or func_info["kind"] != "function":
                 # self.error(node.func, f"calling an undefined function")
                 return None
 
-            for arg in node._args:
+            for arg in node.args():
                 if isinstance(arg, IdentifierExpression):
                     try:
-                        info = self.env.lookup(arg._name())
+                        info = self.env.lookup(arg.name())
                     except Exception:
                         # self.error(arg.name, f"undefined arg in {node.func}")
                         continue
 
                     if not info["owned"] or info["borrowed"]:
-                        self.error(arg._name(), f"no owners found for the argument {arg._name()} in {node.callee}")
+                        self.error(arg.name(), f"no owners found for the argument {arg.name()} in {node.callee()}")
 
                     info["borrowed"] = True
 
-            arg_types = [self.visit(arg) for arg in node._args]
+            arg_types = [self.visit(arg) for arg in node.args()]
             expected_types = func_info["param_types"]
-            arg_types = [self.visit(arg) for arg in node._args]
+            arg_types = [self.visit(arg) for arg in node.args()]
             expected_types = func_info["param_types"]
 
             if len(arg_types) != len(expected_types):
-                self.error(node.callee, f"wrong number of arguments")
+                self.error(node.callee(), f"wrong number of arguments")
             else:
                 for actual, expected in zip(arg_types, expected_types):
                     if type(actual) != type(expected):
-                        self.error(node.callee, f"wrong number of arguments")
+                        self.error(node.callee(), f"wrong number of arguments")
 
-            for arg in node._args:
+            for arg in node.args():
                 if isinstance(arg, IdentifierExpression):
-                    info = self.env.lookup(arg._name())
+                    info = self.env.lookup(arg.name())
                     info["borrowed"] = False
                     info["owned"] = False
 
             return func_info["return_type"]
 
-    def visit_VarDef(self, ctx):
-        name = ctx._name
-        typ = self.visit(ctx._dtype)
-        return (name, typ)
+    def visitVarDef(self, node):
+        name = node.name()
+        typ = self.visit(node.type())
+        return name, typ
 
-    def visit_ParamNode(self, node):
+    def visitParamNode(self, node):
         name = node.declarationInfo._name
         if isinstance(node.declarationInfo._dtype, PointerType) and(node._is_mutable or node.declarationInfo._dtype._is_mutable):
             self.error(node, "raw pointer usage in the function signature")
@@ -613,21 +671,21 @@ class TypeChecker:
         self.env.declare(name, node.declarationInfo._dtype, isMutable)
         return (name, node.declarationInfo._dtype, isMutable)
 
-    def visit_FunctionParamList(self, ctx):
+    def visitFunctionParamList(self, node):
         params = []
-        for param_ctx in ctx._params:
-            name, typ, mutable = self.visit(param_ctx)
+        for param in node.params():
+            name, typ, mutable = self.visit(param)
             params.append((name, typ, mutable))
         return params
 
-    def visit_IntType(self, node):
+    def visitIntType(self, node):
         return SignedIntType()
 
-    def visit_BoolType(self, node):
+    def visitBoolType(self, node):
         return BoolType()
 
-    def visit_ArrayType(self, node: ArrayType):
-        elem_type = self.visit(node._dtype)
+    def visitArrayType(self, node: ArrayType):
+        elem_type = self.visit(node.type())
 
         if node.size is not None:
             size_type = self.visit(node.size)
@@ -644,26 +702,30 @@ class TypeChecker:
             return self.is_compile_time_constant(node.left()) and self.is_compile_time_constant(node.right())
         return False
 
-    def visit_MatchPattern(self, node):
-        pattern_type = self.visit(node._value)
+    def visitMatchPattern(self, node):
+        pattern_type = self.visit(node.value())
         if pattern_type not in ["i32", "bool", "char", "String", "enum_variant"]:
             self.error(f"Unsupported match pattern type: {pattern_type}")
 
         return pattern_type
 
-    def visit_LiteralExpr(self, node):
-        if isinstance(node.expression, int):
-            return SignedIntType()
-        if isinstance(node.expression, str):
+    def visitLiteral(self, node):
+        if isinstance(node.value(), int):
+            if node.value() > 0:
+                sign = "+"
+            else:
+                sign = "-"
+            return SignedIntType(ptype=sign)
+        if isinstance(node.value(), str):
             return StringType()
-        if isinstance(node.expression, bool):
+        if isinstance(node.value(), bool):
             return BoolType()
-        if isinstance(node.expression, NoneType):
+        if isinstance(node.value(), NoneType):
             return NoneType()
         else:
-            self.error(node, f"unknown literal type for {node.expression}")
+            self.error(node, f"unknown literal type for {node.value()}")
 
-    def visit_IdentifierExpr(self, node):
+    def visitIdentifierExpression(self, node):
         info = None
         try:
             info = self.env.lookup(node._name)
@@ -677,23 +739,23 @@ class TypeChecker:
             pass
             # self.error(node, "Identifier type not defined")
 
-    def visit_QualifiedExpression(self, node):
+    def visitQualifiedExpression(self, node):
         inner_type = self.visit(node.expression)
         return inner_type
 
-    def visit_BorrowExpr(self, node):
+    def visitBorrowExpression(self, node):
         info = self.env.lookup(self.get_expr_identifier(node.expression))
         if not info["owned"]:
             self.error(node, "cannot borrow a variable which ownership already moved")
 
         if node._is_mutable:
             if not info["mutable"]:
-                if isinstance(node, FieldAccessExpr) and not node.receiver._is_mutable:
+                if isinstance(node, FieldAccessExpr) and not node.receiver.is_mutable():
                     self.error(node, "cannot mutably borrow an immutable variable")
                 elif not isinstance(node, FieldAccessExpr):
                     self.error(node, "cannot mutably borrow an immutable variable")
             if info["borrowed"]:
-                if isinstance(node, FieldAccessExpr) and not node.receiver._is_mutable:
+                if isinstance(node, FieldAccessExpr) and not node.receiver.is_mutable():
                     self.error(node, "cannot mutably borrow a variable that's already borrowed", 2)
                 elif not isinstance(node, FieldAccessExpr):
                     self.error(node, "cannot mutably borrow a variable that's already borrowed", 2)
@@ -706,13 +768,10 @@ class TypeChecker:
             info["borrowed"] = True
         return ReferenceType(info["type"])
 
-    def visit_PatternExpr(self, node):
-        pass
-    
-    def visit_FunctionCallExpression(self, node):
+    def visitPattern(self, node):
         pass
 
-    def visit_ArrayLiteral(self, node):
+    def visitArrayLiteral(self, node):
         if not node.elements:
             return None
         elem_types = [self.visit(elem) for elem in node.elements]
@@ -725,28 +784,28 @@ class TypeChecker:
 
         return ArrayType(first_type)
 
-    def visit_callExpressionPostFix(self, node, func_expr):
+    def visitCallExpressionPostFix(self, node):
         for arg in node._args:
             if isinstance(arg, IdentifierExpression):
                 try:
-                    info = self.env.lookup(arg._name())
+                    info = self.env.lookup(arg.name())
                 except Exception:
                     # self.error(node, f"undefined argument {arg.name}")
                     continue
                 if not info["owned"] or info["borrowed"]:
-                    self.error(node, f"no owners found for the argument {arg._name()}")
+                    self.error(node, f"no owners found for the argument {arg.name()}")
                 info["borrowed"] = True
 
         for arg in node._args:
             if isinstance(arg, IdentifierExpression):
                 try:
-                    info = self.env.lookup(arg._name())
+                    info = self.env.lookup(arg.name())
                     info["borrowed"] = False
                 except Exception:
                     # self.error(node, f"undefined argument {arg.name}")
                     continue
 
-    def visit_FieldAccessExpr(self, node):
+    def visitFieldAccessExpr(self, node):
         base_type = self.visit(node.receiver)
         field_type = self.visit(node._name)
         field = node._name._name
@@ -803,18 +862,18 @@ class TypeChecker:
 
         return field_type
 
-    def visit_MatchStmt(self, node):
+    def visitMatchStmt(self, node):
         self.visit(node.expression)
         for arm in node.arms:
             self.visit(arm._body)
 
-    def visit_Statement(self, node):
+    def visitStatement(self, node):
         return self.visit(node._body)
 
-    def visit_ConditionalAssignmentStmt(self, node):
+    def visitConditionalAssignmentStmt(self, node):
         return self.visit(node._body)
 
-    def visit_TypePathExpression(self, node):
+    def visitTypePathExpression(self, node):
         if isinstance(node.last_type, IdentifierExpression):
             return node.last_type
         if isinstance(node.last_type, FunctionCallExpression):
@@ -831,28 +890,28 @@ class TypeChecker:
             return BoolType()
         # self.error(node, "type path expression instead of primitive types")
 
-    def visit_BoolLiteral(self, node):
+    def visitBoolLiteral(self, node):
         return BoolType()
 
-    def visit_IntLiteral(self, node):
+    def visitIntLiteral(self, node):
         return SignedIntType()
 
-    def visit_StrLiteral(self, node):
+    def visitStrLiteral(self, node):
         return StringType()
 
-    def visit_PrimaryExpression(self, node):
+    def visitPrimaryExpression(self, node):
         pass
 
-    def visit_typeWrapper(self, node):
+    def visitTypeWrapper(self, node):
         pass
 
-    def visit_UseDecl(self, node):
+    def visitUseDecl(self, node):
         pass
 
-    def visit_CharLiteral(self, node):
+    def visitCharLiteral(self, node):
         pass
 
-    def visit_StaticVarDecl(self, node):
+    def visitStaticVarDecl(self, node):
         node_type = self.visit(node.declarationInfo._dtype)
         self.env.declare(name=node.declarationInfo._name, typ=node_type, mutable=node._is_mutable)
         if node._is_mutable and isinstance(node, TopLevel):
