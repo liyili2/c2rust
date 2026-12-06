@@ -19,10 +19,10 @@ class TypeEnv:
         self.function_env = {}
         for f in self.builtin_function_names:
             self.function_env[f] = {
-            "kind": "function",
-            "param_types": [],
-            "return_type": None
-        }
+                "kind": "function",
+                "param_types": [],
+                "return_type": None
+            }
 
     def enter_scope(self):
         self.scopes.append({})
@@ -369,9 +369,9 @@ class TypeChecker(RustVisitor):
         self.symbol_table[var_def.name()] = var_def_type
         self._handle_borrowing(var_def, node.values()[0])
 
-    def detect_raw_pointer_definition(self, name, type, isMutable):
-        if isinstance(type, PointerType) and isMutable:
-            self.error(self, f"raw pointer definition: {name} = *mut {type.accept(self)}")
+    def detect_raw_pointer_definition(self, name, type_of, isMutable):
+        if isinstance(type_of, PointerType) and isMutable:
+            self.error(self, f"raw pointer definition: {name} = *mut {type_of.accept(self)}")
 
     def visitPointerType(self, node):
         return self.visit(node.pointee_type)
@@ -380,20 +380,20 @@ class TypeChecker(RustVisitor):
         self.error(node, f"unsafe pointer dereferencing {node.expression}", 2)
         return self.visit(node.expression)
 
-    def visitSafeNonNullWrapper(self, node):
-        return node
-
-    def visitByteLiteralExpr(self, node):
-        return node
+    # def visitSafeNonNullWrapper(self, node):
+    #     return node
+    #
+    # def visitByteLiteralExpr(self, node):
+    #     return node
     
     def visitArrayAccess(self, node):
         return node
     
-    def visitBreakStmt(self, node):
-        pass
-
-    def visitContinueStmt(self, node):
-        pass
+    # def visitBreakStmt(self, node):
+    #     pass
+    #
+    # def visitContinueStmt(self, node):
+    #     pass
 
     def visitBinaryExpression(self, node: BinaryExpression):
         left = self.visit(node.left())
@@ -446,7 +446,7 @@ class TypeChecker(RustVisitor):
         if isinstance(node.stmts, Block):
             self.visit(node.stmts)
         if node.is_unsafe:
-            self.error(node, "unsafe blcok observed", error_weight=len(node.stmts)/10)
+            self.error(node, "unsafe block observed", error_weight=int(len(node.stmts)/10))
         for stmt in node.stmts:
             result_stmt = self.visit(stmt)
             result_stmts.append(result_stmt)
@@ -454,7 +454,10 @@ class TypeChecker(RustVisitor):
     def visitExternBlock(self, node):
         pass
 
-    def visitTypeAliasDecl(self, node):
+    def visitTypeAlias(self, node):
+
+
+
         pass
 
     def visitCompoundAssignment(self, node):
@@ -483,12 +486,12 @@ class TypeChecker(RustVisitor):
                 self.error(node, f"usage of not owned variable in compound assignment: {target_info}", 2)
 
         # Type compatibility check for compound ops
-        if node.op in ['+=', '-=', '*=', '/=']:
+        if node.op() in ['+=', '-=', '*=', '/=']:
             if (not isinstance(target_type, SignedIntType)) or (not isinstance(value_type, SignedIntType)):
                 pass
                 # self.error(node, "ops not compatible in compound assignment")
         else:
-            self.error(node, f"Unknown compound operator: {node.op}")
+            self.error(node, f"Unknown compound operator: {node.op()}")
 
     def _handle_borrowing(self, var_def, value_expr):
         if isinstance(value_expr, IdentifierExpression):
