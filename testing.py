@@ -11,6 +11,7 @@ from rust.visitors.Printers import RustASTPrinter
 from collections import Counter
 from rust.nodes.MarkedASTNode import MarkedASTNode
 from rust.visitors.Base import RustASTVisitor
+from rust.visitors.Simulators import Simulator
 
 def count_marked(node, visited=None):
     if visited is None:
@@ -206,7 +207,11 @@ ast = transformer.visit(tree)
 # print("marked node: ", node)
 # engine = RustEngine()
 # engine.get_contents(file_path)
-printer = RustASTPrinter()
-reassmbled_source = printer.visit(ast)
+memory = {}
+stack = {}
+simulator = Simulator()
 
-print(reassmbled_source) # List types will need more fixing
+# printer = RustASTPrinter()
+# reassmbled_source = printer.visit(ast)
+#
+# print(reassmbled_source) # List types will need more fixing

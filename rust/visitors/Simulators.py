@@ -96,7 +96,7 @@ class Simulator(RustVisitor):
         if isinstance(target, FunctionCallExpression):
             return self.find_stack_key(target.caller())
 
-    def visitAssignment(self, node: AssignStmt):
+    def visitAssignStmt(self, node: AssignStmt):
         newStack = copy.deepcopy(self.stack)
         value = node.value().accept(self)
 
@@ -288,47 +288,47 @@ class Simulator(RustVisitor):
     def visitFieldAccessExpr(self, node: FieldAccessExpr):
         struct_value = node.receiver().accept(self)
 
-        if isinstance(struct_value, StructDef):
-            for field in struct_value._fields:
-                if node.next()._name == field.declarationInfo._name:
-                    if hasattr(field._value, "accept") and callable(field._value.accept):
-                        return field._value.accept(self)
-                    return field._value
+        if isinstance(struct_value, StructLiteral):
+            for field in struct_value.fields():
+                if node.next().name() == field.name():
+                    if hasattr(field.value(), "accept") and callable(field.value().accept):
+                        return field.value().accept(self)
+                    return field.value()
 
         return
 
-    def visitint(self, node):
+    def visitIntType(self, node):
         return node
 
-    def visitByteLiteralExpression(self, node: ByteLiteralExpression):
+    def visitByteLiteral(self, node: ByteLiteralExpression):
         return node.value()
 
-    def visitPatternExpr(self, node: PatternExpr):
+    def visitPattern(self, node: PatternExpr):
         pattern = node.pattern().accept(self)
         if pattern is None:
             return None
         return node.pattern().accept(self)
 
-    def visitBorrowExpr(self, node: BorrowExpression):
+    def visitBorrowExpression(self, node: BorrowExpression):
         return node.expression().accept(self)
 
     def visitSafeWrapper(self, node: SafeWrapper):
         return node.expression().accept(self)
 
-    def visitStrLiteral(self, ctx: StrLiteral):
-        return ctx.value
+    def visitLiteral(self, node):
+        return node.value()
 
-    def visitIntLiteral(self, ctx: IntLiteral):
-        return ctx.value
-
-    def visitBoolLiteral(self, ctx: BooleanLiteral):
-        return ctx.value
+    # def visitIntLiteral(self, ctx: IntLiteral):
+    #     return ctx.value
+    #
+    # def visitBoolLiteral(self, ctx: BooleanLiteral):
+    #     return ctx.value
 
     def visitArrayLiteral(self, node: ArrayLiteral):
         return node
     
-    def visitCharLiteral(self, node: CharLiteral):
-        return node.value
+    # def visitCharLiteral(self, node: CharLiteral):
+    #     return node.value
 
     def visitArrayAccess(self, node: ArrayAccess):
         index = node.expression().accept(self)
@@ -344,7 +344,7 @@ class Simulator(RustVisitor):
         else:
             return target[index]     
 
-    def visitStruct(self, node: StructDef):
+    def visitStructLiteral(self, node: StructLiteral):
         newNode = copy.deepcopy(node)
         for field in newNode.fields():
             if isinstance(field, StructLiteralField):

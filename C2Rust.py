@@ -65,7 +65,7 @@ class StoppingByEvaluationORFitness(StoppingByEvaluations):
 
 def simulate(ast):
     """Run the program in the Simulator and return its final variables as {name: comparable value}."""
-    printer = RustASTPrinter()
+    new_printer = RustASTPrinter()
     deadline = time.time() + SIMULATION_TIMEOUT
 
     def stop_when_too_slow(frame, event, arg):               # called on every executed line
@@ -80,7 +80,7 @@ def simulate(ast):
             simulator.visit(ast)
     finally:
         sys.settrace(None)
-    return {name: value.accept(printer) if hasattr(value, "accept") else value
+    return {name: value.accept(new_printer) if hasattr(value, "accept") else value
             for name, value in simulator.stack.items()}
 
 

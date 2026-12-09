@@ -176,7 +176,7 @@ class BreakStmt(Statement):
         super().__init__()
 
     def accept(self, visitor):
-        return visitor.visit_BreakStmt(self)
+        return visitor.visitBreakStmt(self)
 
 class ContinueStmt(Statement):
     def __init__(self):

@@ -336,7 +336,7 @@ class PatternExpr(Expression):
         self._pattern = pattern
 
     def accept(self, visitor):
-        return visitor.visitPatternExpr(self)
+        return visitor.visitPattern(self)
 
     def expression(self):
         return self._expr
