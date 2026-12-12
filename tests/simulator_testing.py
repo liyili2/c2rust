@@ -2,7 +2,8 @@ import sys
 import os
 import copy
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+# sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from antlr4 import CommonTokenStream, InputStream
 from rust.parser.RustLexer import RustLexer
@@ -72,16 +73,20 @@ def setParents(node, parent=None, top_level_prog=None):
             setParents(value, node, top_level_prog)
 
 
-file_path = os.path.join(os.path.dirname(__file__), "avl.rs")
+file_path = "./Benchmarks/avl/avl.rs"
 with open(file_path, "r", encoding="utf-8") as f:
     rust_code = f.read()
+
 print("Tokenizing:")
 lexer = RustLexer(InputStream(rust_code))
 tokens = CommonTokenStream(lexer)
+
 print("Parsing:")
 parser = RustParser(tokens)
+
 print("running program")
 tree = parser.program()
+
 print("Transforming:")
 transformer = RustASTTransformer()
 ast = transformer.visit(tree)
@@ -95,25 +100,32 @@ stack = dict()
 # preprocessor.visit(ast)  # Program
 # print(preprocessor.stack)
 # print(preprocessor.funMap)
+
 print("Running simulator:")
-file_path_main = os.path.join(os.path.dirname(__file__), "avl_main.rs")
-with open(file_path_main, "r", encoding="utf-8") as f:
+with open(file_path, "r", encoding="utf-8") as f:
     rust_code_main = f.read()
-print("Tokenizing:")
-lexer_main = RustLexer(InputStream(rust_code_main))
-tokens_main = CommonTokenStream(lexer_main)
-print("Parsing:")
-parser_main = RustParser(tokens_main)
-print("running program")
-tree_main = parser_main.program()
-print("Transforming:")
-transformer_main = RustASTTransformer()
-ast_main = transformer_main.visit(tree_main)
-setParents(ast_main)
+
+# print("Tokenizing:")
+# lexer_main = RustLexer(InputStream(rust_code_main))
+# tokens_main = CommonTokenStream(lexer_main)
+#
+# print("Parsing:")
+# parser_main = RustParser(tokens_main)
+#
+# print("running program")
+# tree_main = parser_main.program()
+#
+# print("Transforming:")
+# transformer_main = RustASTTransformer()
+# ast_main = transformer_main.visit(tree_main)
+# setParents(ast_main)
+
 simulator = Simulator(memory=heap, stack=stack) # ,funMap=copy.deepcopy(preprocessor.funMap), structMap=copy.deepcopy(preprocessor.structMap)
 # This has caused simulator get decoupled somehow from the type checker
-simulator.visit(ast_main)
-print(simulator.stack)
+simulator.visit(ast)
+print(simulator.get_val_address())
+print(simulator.get_state())
+print(simulator.get_funcs())
 # print(simulator.stack.get("a"))
 # assert (simulator.stack.get("a") == 1000)
 

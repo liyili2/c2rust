@@ -52,11 +52,11 @@ class Simulator(RustVisitor):
     def get_val_address(self):
         return self.stack
 
-    def get_val(self):
-        return self.heap
+    def get_funcs(self):
+        return self.funMap
 
-    def visit(self, ctx):
-        return ctx.accept(self)
+    def visit(self, node):
+        return node.accept(self)
 
     def visitProgram(self, node: Program):
         # print(ctx.items)
@@ -67,6 +67,16 @@ class Simulator(RustVisitor):
                     program_item.accept(self)
                 else:
                     print("None type detected in program items")
+
+    def visitUseDecl(self, node: UseDecl):
+        pass
+
+    def visitExternBlock(self, node: ExternBlock):
+        # or I could visit the extern block, and add each function?
+        node.program().accept(self)
+
+    def visitAttribute(self, node: Attribute):
+        pass
 
     def visitInterfaceDef(self, node: InterfaceDef):
         for fn in node.functions:
@@ -128,6 +138,11 @@ class Simulator(RustVisitor):
         # return_value = node.body.accept(self)
         # if return_value is not None: 
         #     return return_value
+
+    def visitExternFunctionDeclaration(self, node: ExternFunctionDeclaration):
+        self.funMap.update({node.name() : node})
+        # if str.__eq__(node.name(), "main"):
+        #     node.body().accept(self)
 
     def visitBlock(self, node: Block):
         # try:
@@ -343,6 +358,12 @@ class Simulator(RustVisitor):
             return (target[index]).accept(self)
         else:
             return target[index]     
+
+    def visitStructDef(self, node: StructDef):
+        struct_name = node.name()
+
+        memory = self.get_state()
+        memory.update({struct_name : node})
 
     def visitStructLiteral(self, node: StructLiteral):
         newNode = copy.deepcopy(node)

@@ -217,7 +217,7 @@ class LibFuncByRef(LibFunction):
     def __call__(self, visitor, caller, args=None):
         iterator = caller.accept(visitor) if caller else None
         if iterator is None:
-            raise ReturnSignal(value=Exception("called by_ref() on a None value"))
+            return # raise ReturnSignal(value=Exception("called by_ref() on a None value"))
 
         return iterator
 
@@ -229,7 +229,7 @@ class LibFuncIntoBoxedSlice(LibFunction):
     def __call__(self, visitor, caller, args=None):
         vector = caller.accept(visitor) if caller else None
         if vector is None:
-            raise ReturnSignal(value=Exception("called into_boxed_slice() on a None value"))
+            return # raise ReturnSignal(value=Exception("called into_boxed_slice() on a None value"))
 
         return vector
 
@@ -256,26 +256,26 @@ class LibFuncMalloc(LibFunction):
         return [] #vector
 
 
-# class LibFuncCast(LibFunction):
-#     def __init__(self):
-#         super().__init__("cast")
-#
-#     def __call__(self, visitor, caller, args=None):
-#         caller = caller.accept(visitor) if caller else None
-#         if caller is None:
-#             raise ReturnSignal(value=Exception("called cast on a None value"))
-#
-#         return caller
-#
-#
-# class LibFuncAppend(LibFunction):
-#     def __init__(self):
-#         super().__init__("append")
-#
-#     def __call__(self, visitor, caller, args=None):
-#         vector = caller.accept(visitor) if caller else None
-#         if vector is None:
-#             raise ReturnSignal(value=Exception("called append on a None value"))
-#
-#         return vector
+class LibFuncCast(LibFunction):
+    def __init__(self):
+        super().__init__("cast")
+
+    def __call__(self, visitor, caller, args=None):
+        caller = caller.accept(visitor) if caller else None
+        if caller is None:
+            return
+
+        return caller
+
+
+class LibFuncAppend(LibFunction):
+    def __init__(self):
+        super().__init__("append")
+
+    def __call__(self, visitor, caller, args=None):
+        vector = caller.accept(visitor) if caller else None
+        if vector is None:
+            return
+
+        return vector
 

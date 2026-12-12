@@ -23,7 +23,7 @@ class FunctionDefinition(TopLevel):
         self._is_unsafe = is_unsafe
 
     def accept(self, visitor):
-        return visitor.visitFunctionDefinition(self)
+        return visitor.visitFunctionDef(self)
 
     def identifier(self):
         return self._identifier
@@ -97,8 +97,9 @@ class ExternBlock(TopLevel):
 
 
 class ExternItem(ASTNode):
+
     pass
-    pass
+
 
 class ExternTypeDecl(ExternItem):
     def __init__(self, name: str, visibility: str = None):
@@ -110,6 +111,7 @@ class ExternTypeDecl(ExternItem):
     
     def accept(self, visitor):
         pass
+
 
 class StaticVarDecl(TopLevel):
     def __init__(self, name, var_type, isMutable, initial_value, visibility=None, isExtern=False):
@@ -128,7 +130,7 @@ class StaticVarDecl(TopLevel):
             f"initial_value={self.initial_value})")
     
     def accept(self, visitor):
-        return visitor.visit_StaticVarDecl(self)
+        return visitor.visitStaticVarDecl(self)
 
 
 class ExternFunctionDeclaration(TopLevel):
@@ -169,7 +171,7 @@ class TopLevelVarDef(TopLevel):
         self.initial_val = initial_val
 
     def accept(self, visitor):
-        return visitor.visit_TopLevelVarDef(self)
+        return visitor.visitTopLevelVarDef(self)
 
     def getChildren(self):
         return self.fields
@@ -208,7 +210,7 @@ class UseDecl(TopLevel):
         self._aliases = aliases or [None] * len(paths)
 
     def accept(self, visitor):
-        return super().accept(visitor)
+        return visitor.visitUseDecl(self) # super()
 
     def paths(self):
         return self._paths
