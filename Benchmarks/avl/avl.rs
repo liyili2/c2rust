@@ -175,8 +175,9 @@ pub unsafe extern "C" fn preOrder(mut root: *mut Node) {
     }
 }
 
-// unsafe fn main_0() -> libc::c_int {
-//     let mut root = 0 as *mut Node;
+unsafe fn main_0() -> libc::c_int {
+    let a = 1000;
+    let mut root = 0 as *mut Node;
 //     root = insert(root, 9 as libc::c_int);
 //     root = insert(root, 5 as libc::c_int);
 //     root = insert(root, 10 as libc::c_int);
@@ -198,10 +199,12 @@ pub unsafe extern "C" fn preOrder(mut root: *mut Node) {
 //     );
 //     preOrder(root);
 //     return 0 as libc::c_int;
-// }
-// pub fn main() {
-//     unsafe { ::std::process::exit(main_0() as i32) }
-// }
+}
+pub fn main() {
+// ::std::process::exit(main_0() as i32)
+    let a = 1000;
+    unsafe { main_0(); }
+}
 
 
 

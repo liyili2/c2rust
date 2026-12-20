@@ -120,14 +120,19 @@ with open(file_path, "r", encoding="utf-8") as f:
 # ast_main = transformer_main.visit(tree_main)
 # setParents(ast_main)
 
+# add the main function in to the avl.rs file, then add a couple test cases to assess if the output is right.
+
 simulator = Simulator(memory=heap, stack=stack) # ,funMap=copy.deepcopy(preprocessor.funMap), structMap=copy.deepcopy(preprocessor.structMap)
 # This has caused simulator get decoupled somehow from the type checker
 simulator.visit(ast)
+
 print(simulator.get_val_address())
+
 print(simulator.get_state())
+
 print(simulator.get_funcs())
+
 # print(simulator.stack.get("a"))
-# assert (simulator.stack.get("a") == 1000)
 
 # print("Type Error Count : ", checker.error_count)
 # print(simulator.get_state())
@@ -140,3 +145,16 @@ pretty = pretty_print_ast(ast)
 # print(pretty)
 with open("ast_sim_output.txt", "w", encoding="utf-8") as f:
     f.write(pretty)
+
+score = 0
+# Tests?
+assert (simulator.stack.get("a") == 1000)
+score += 1
+
+valid_funcs = ["printf", "malloc", "free", "height", "max", "newNode", "rightRotate", "leftRotate", "getBalance",
+               "insert", "minValueNode", "preOrder", "main_0", "main"]
+
+for func_name in simulator.get_funcs().keys():
+    assert (func_name in valid_funcs), f"Function name not in list: {func_name}"
+score += 1
+

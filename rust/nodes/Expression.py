@@ -110,7 +110,7 @@ class FunctionCallExpression(Expression):
         self._args = args
 
     def accept(self, visitor):
-        return visitor.visitFunctionCallExpression(self)
+        return visitor.visitFunctionCall(self)
 
     def callee(self):
         return self._callee

@@ -172,25 +172,32 @@ class Simulator(RustVisitor):
         elif isinstance(callee, FieldAccessExpr):
             callee = callee.receiver().name()
 
+        if callee is None:
+            callee = caller
+
         if callee in self.lib_funcs:
             func = self.libMap.get(callee)
             if func is not None:
                 return func(caller=caller, visitor=self, args=args)
 
-        origFunc = self.funMap.get(callee)
+        origFunc = self.funMap.get(callee.name())
         newNode = copy.deepcopy(origFunc)
         if newNode is None:
-            newNode = self.funMap.get(callee)
+            newNode = self.funMap.get(callee.name())
+            print(callee.name())
         # self.stack.update({"self": node.caller})
         newStack = copy.deepcopy(self.stack)
-        for i in range(0, len(newNode.params)):
+        for i in range(0, len(newNode.params())):
             arVar = newNode.params()[i].name() #declarationInfo._name
             value = args[i].accept(self)
             newStack.update({arVar : value})
         oldStack = self.stack
         self.stack = newStack
 
-        result = newNode.body.accept(self)
+        if isinstance(newNode, ExternFunctionDeclaration):
+            result = newNode.accept(self)
+        else:
+            result = newNode.body().accept(self)
 
         if result is not None:
             self.stack = oldStack
@@ -299,6 +306,10 @@ class Simulator(RustVisitor):
     def visitExpression(self, node: Expression):
         if isinstance(node, BorrowExpression):
             return node.expression().accept(self)
+
+    def visitCastExpression(self, node: CastExpression):
+
+        return
 
     def visitFieldAccessExpr(self, node: FieldAccessExpr):
         struct_value = node.receiver().accept(self)
