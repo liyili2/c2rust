@@ -1,13 +1,14 @@
 """
 Automated program repair for Rust (AST-level GA)
 
-Fitness of a variant (lower is better, 0 = perfect):
-    type errors found by the TypeChecker
-  + variables whose final value differs from the original program, run in the Simulator
+Fitness of a variant (lower is better, 0 = perfect), computed like QProgram.compute_fitness:
+    F(p) = T(p) + S(p)
+    T(p)  functional score: the variant is run in the Simulator and compared with the original
+          program; the share of the original's final variable values it no longer reproduces (0..200)
+    S(p)  type score: errors found by the TypeChecker
 """
 import argparse
 import contextlib
-import difflib
 import io
 import logging
 import random
@@ -84,24 +85,89 @@ def simulate(ast):
             for name, value in simulator.stack.items()}
 
 
-def score(ast, reference):
-    """Return (type errors, behaviour differences) of a program; (0, 0) is a perfect variant."""
-    # type correctness
-    checker = TypeChecker({})
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):      # the checker prints every error it finds
-            checker.visit(ast)
-        type_errors = checker.error_count
-    except Exception:
-        type_errors = checker.error_count + 1                # the checker crashed on this variant
+class RustProgram(RProgram):
+    """
+    RProgram that evaluates a patch like QProgram does, but with the Simulator (functional
+    correctness) and the TypeChecker (type correctness) instead of test commands.
+    """
+    MAX_TEST_SCORE = 200     # T(p) is scaled to 0..200, as in QProgram
+    SUP_WEIGHT = 1.0         # weight of the type errors in S(p)
 
-    # functional correctness: same final values as the original program
-    try:
-        final = simulate(ast)
-        differences = sum(1 for name, value in reference.items() if final.get(name) != value)
-    except Exception:
-        differences = len(reference) + 1                     # crashed / timed out: worse than any mismatch
-    return type_errors, differences
+    def __init__(self, project_path, config):
+        super().__init__(project_path, config=config)
+        self.target = config["target_files"][0]
+
+        # The behaviour every variant has to keep: the final variables of the original program
+        self.reference = {}
+        try:
+            self.reference = simulate(self.contents[self.target])
+        except Exception as e:
+            print(f"WARNING: the Simulator cannot run the original program: {e!r}")
+        if not self.reference:
+            print("WARNING: no reference behaviour (Simulator crashed, or the program has no main / "
+                  "variables): every variant will get the status NO_OUTPUT")
+
+    def run_functional_test(self, ast):
+        """Functional 'test': (failed, total) = original variables whose final value changed.
+        None if the Simulator crashed or timed out (no usable output)."""
+        try:
+            final = simulate(ast)
+        except Exception:
+            return None
+        failed = sum(1 for name, value in self.reference.items() if final.get(name) != value)
+        return failed, len(self.reference)
+
+    def run_type_check(self, ast):
+        """Type 'sup' output: the number of type errors. None if the TypeChecker crashed."""
+        checker = TypeChecker({})
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):  # the checker prints every error it finds
+                checker.visit(ast)
+        except Exception:
+            return None
+        return checker.error_count
+
+    def compute_fitness(self, result, test_output, sup_output):
+        result.test_score = 0
+        result.sup_score = 0
+        result.fitness = 0
+
+        if not self.reference:                               # nothing to compare the variant with
+            result.status = 'NO_OUTPUT'
+            result.fitness = 1000000
+        elif test_output is None or sup_output is None:      # an evaluator crashed / timed out
+            result.status = 'PARSE_ERROR'
+            result.fitness = 1000000
+        else:
+            failed, total = test_output
+            result.test_score = failed / total * self.MAX_TEST_SCORE      # T(p)
+            result.sup_score = sup_output * self.SUP_WEIGHT               # S(p)
+            result.status = 'SUCCESS'
+            result.fitness = result.test_score + result.sup_score         # F(p) = T(p) + S(p)
+
+        print(f"Status: {result.status}  T(p): {result.test_score}  "
+              f"S(p): {result.sup_score}  F(p): {result.fitness}")
+        return result
+
+    def evaluate_solution(self, patch, test_command, sup_command=None):
+        """
+        Evaluate a patch: run the functional test (Simulator) and the type check (TypeChecker)
+        on its AST, then compute the fitness. The commands are unused, kept for the interface.
+        """
+        try:
+            ast = patch.get_ast(self.target)
+            test_output = self.run_functional_test(ast)
+            sup_output = self.run_type_check(ast)
+
+            result = CResult('SUCCESS', None)
+            self.compute_fitness(result, test_output, sup_output)
+        except Exception as e:
+            result = CResult('SUCCESS', 100000)
+            result.test_score = -1
+            result.sup_score = -1
+            result.stdout = str(e)
+
+        return result
 
 
 def parser_generator():
@@ -156,30 +222,14 @@ if __name__ == "__main__":
     # Make a Program (parses the Rust file into the AST)
     print("projpath:", args.project_path)
     config = {"target_files": [args.target_file],
-              "test_command": "cargo test"}              # not run: the evaluation is replaced below
-    program = RProgram(args.project_path, config=config)
+              "test_command": "cargo test"}              # not run: RustProgram evaluates with Simulator + TypeChecker
+    program = RustProgram(args.project_path, config=config)
     program.operators = [RustSwapOperator, RustReplacementOperator]
 
-    # --- TypeChecker + Simulator evaluation: switched off while they are unfinished.
-    # --- To turn it back on, uncomment these lines and delete the placeholder below.
-    # original = program.contents[args.target_file]
-    # reference = simulate(original)                     # the behaviour every variant has to keep
-    # print("original program (type errors, behaviour differences):", score(original, reference))
-    # program.evaluate_solution = lambda patch, test_command: CResult(
-    #     "SUCCESS", sum(score(patch.get_ast(args.target_file), reference)))
-
-    # --- Placeholder fitness (same as testing.py --dry-run): source lines changed vs. the original.
-    # --- It only gives the GA numbers to work with; it means nothing for repair quality.
-    printer = RustASTPrinter()
-    original_lines = program.contents[args.target_file].accept(printer).splitlines()
-
-    def placeholder_fitness(patch, test_command):
-        new_lines = patch.get_ast(args.target_file).accept(printer).splitlines()
-        changed = sum(1 for line in difflib.unified_diff(original_lines, new_lines, lineterm="", n=0)
-                      if line[:1] in "+-" and line[:3] not in ("+++", "---"))
-        return CResult("SUCCESS", changed)
-
-    program.evaluate_solution = placeholder_fitness
+    # How the original program scores (None = that evaluator crashed on it)
+    original = program.contents[args.target_file]
+    print("original program: functional (failed, total) =", program.run_functional_test(original),
+          "| type errors =", program.run_type_check(original))
 
     # Make a Problem
     problem = RProblem(program, scope_checker=unsafe_functions,
