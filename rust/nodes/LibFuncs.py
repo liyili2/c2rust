@@ -94,6 +94,7 @@ class LibFuncIsNull(LibFunction):
 
     def __call__(self, visitor, caller, args=None):
         val = caller.accept(visitor) if caller else None
+        print(val)
         if val is None:
             return True
 

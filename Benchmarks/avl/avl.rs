@@ -198,12 +198,14 @@ unsafe fn main_0() -> libc::c_int {
 //             as *const libc::c_char,
 //     );
 //     preOrder(root);
-//     return 0 as libc::c_int;
+     return 0 as libc::c_int;
 }
 pub fn main() {
 // ::std::process::exit(main_0() as i32)
     let a = 1000;
-    unsafe { main_0(); }
+    unsafe {
+        let mut root = 0 as *mut Node;
+    }
 }
 
 

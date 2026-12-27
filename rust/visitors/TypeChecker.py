@@ -1,6 +1,6 @@
 import copy
 from types import NoneType
-from rust.parser.RustVisitor import RustVisitor
+from rust.commons.RustASTTransformer import RustASTTransformer
 # from rust.nodes.Block import *
 from rust.nodes.Expression import *
 from rust.nodes.TopLevel import *
@@ -64,7 +64,7 @@ class TypeEnv:
         return self.scopes[-1]
 
 
-class TypeChecker(RustVisitor):
+class TypeChecker(RustASTTransformer):
     def __init__(self, type_environment: dict):
         self.env = TypeEnv() # copy.deepcopy(type_environment) # treat it as just a dictionary
         self.symbol_table = {}

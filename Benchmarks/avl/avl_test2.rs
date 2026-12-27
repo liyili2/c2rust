@@ -1,0 +1,126 @@
+use ::libc;
+
+
+extern "C" {
+    fn printf(_: *const libc::c_char, _: ...) -> libc::c_int;
+    fn malloc(_: libc::c_ulong) -> *mut libc::c_void;
+    fn free(_: *mut libc::c_void);
+}
+#[derive(Copy, Clone)]
+#[repr(C)]
+pub struct Node {
+    pub key: libc::c_int,
+    pub left: *mut Node,
+    pub right: *mut Node,
+    pub height: libc::c_int,
+}
+#[no_mangle]
+pub unsafe extern "C" fn height(mut N: *mut Node) -> libc::c_int {
+    if N.is_null() {
+        return 0 as libc::c_int;
+    }
+    return (*N).height;
+}
+#[no_mangle]
+pub unsafe extern "C" fn max(mut a: libc::c_int, mut b: libc::c_int) -> libc::c_int {
+     return if a > b { a } else { b };
+}
+#[no_mangle]
+pub unsafe extern "C" fn newNode(mut key: libc::c_int) -> *mut Node {
+    let mut node = malloc(std::mem::size_of::<Node>() as libc::c_ulong) as *mut Node;
+    (*node).key = key;
+    let ref mut fresh0 = (*node).left;
+    *fresh0 = 0 as *mut Node;
+    let ref mut fresh1 = (*node).right;
+    *fresh1 = 0 as *mut Node;
+    (*node).height = 1 as libc::c_int;
+    return node;
+}
+#[no_mangle]
+pub unsafe extern "C" fn rightRotate(mut y: *mut Node) -> *mut Node {
+    let mut x = (*y).left;
+    let mut T2 = (*x).right;
+    let ref mut fresh2 = (*y).left;
+    *fresh2 = T2;
+    (*y).height = max(height((*y).left), height((*y).right)) + 1 as libc::c_int;
+    let ref mut fresh3 = (*x).right;
+    *fresh3 = y;
+    (*x).height = max(height((*x).left), height((*x).right)) + 1 as libc::c_int;
+    return x;
+}
+#[no_mangle]
+pub unsafe extern "C" fn leftRotate(mut x: *mut Node) -> *mut Node {
+    let mut y = (*x).right;
+    let mut T2 = (*y).left;
+    let ref mut fresh4 = (*x).right;
+    *fresh4 = T2;
+    (*x).height = max(height((*x).left), height((*x).right)) + 1 as libc::c_int;
+    let ref mut fresh5 = (*y).left;
+    *fresh5 = x;
+    (*y).height = max(height((*y).left), height((*y).right)) + 1 as libc::c_int;
+    return y;
+}
+#[no_mangle]
+pub unsafe extern "C" fn getBalance(mut N: *mut Node) -> libc::c_int {
+    if N.is_null() {
+        return 0 as libc::c_int;
+    }
+    return height((*N).left) - height((*N).right);
+}
+#[no_mangle]
+pub unsafe extern "C" fn insert(mut node: *mut Node, mut key: libc::c_int) -> *mut Node {
+    if node.is_null() {
+        return newNode(key);
+    }
+    if key < (*node).key {
+        let ref mut fresh6 = (*node).left;
+        *fresh6 = insert((*node).left, key);
+    } else if key > (*node).key {
+        let ref mut fresh7 = (*node).right;
+        *fresh7 = insert((*node).right, key);
+    } else {
+        return node; // added semi-colon
+    }
+    (*node).height = 1 as libc::c_int + max(height((*node).left), height((*node).right));
+    let mut balance = getBalance(node);
+    if balance > 1 as libc::c_int && key < (*(*node).left).key {
+        return rightRotate(node);
+    }
+    if balance < -(1 as libc::c_int) && key > (*(*node).right).key {
+        return leftRotate(node);
+    }
+    if balance > 1 as libc::c_int && key > (*(*node).left).key {
+        let ref mut fresh8 = (*node).left;
+        *fresh8 = leftRotate((*node).left);
+        return rightRotate(node);
+    }
+    if balance < -(1 as libc::c_int) && key < (*(*node).right).key {
+        let ref mut fresh9 = (*node).right;
+        *fresh9 = rightRotate((*node).right);
+        return leftRotate(node);
+    }
+    return node;
+}
+#[no_mangle]
+pub unsafe extern "C" fn minValueNode(mut node: *mut Node) -> *mut Node {
+    let mut current = node;
+    while !((*current).left).is_null() {
+        current = (*current).left;
+    }
+    return current;
+}
+
+pub fn main() {
+    let a = 1000;
+    unsafe {
+        let mut root = 0 as *mut Node;
+
+        root = insert(root, 9 as libc::c_int);
+        root = insert(root, 5 as libc::c_int);
+
+        height_tree = height(*root)
+    }
+}
+
+
+

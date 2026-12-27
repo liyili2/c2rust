@@ -2,6 +2,7 @@ import copy
 from rust.nodes.Statement import *
 from rust.visitors.Base import RustASTVisitor
 from rust.parser.RustVisitor import RustVisitor
+from rust.commons.RustASTTransformer import RustASTTransformer
 from rust.nodes.Expression import *
 from rust.nodes.Program import *
 from rust.nodes.TopLevel import *
@@ -14,7 +15,7 @@ NoneType = type(None)
 # I also may need to add arrays
 
 
-class Simulator(RustVisitor):
+class Simulator(RustASTTransformer):
     # x, y, z, env : ChainMap{ x: n, y : m, z : v} , n m v are nat numbers 100, 100, 100, eg {x : 128}
     # st state map, {x : v1, y : v2 , z : v3}, eg {x : v1}: v1,
     # st {x : v1} --> Coq_nval case: v1 is a ChainMap of Coq_nval
@@ -24,6 +25,7 @@ class Simulator(RustVisitor):
     # x -> v1 ----> run simulator -----> v2 ---> calInt(v2,128) == (x + 2^10) % 2^128
     # Sorry for the late reply Razie. I haven't been able to fully test the simulator yet, but maybe
     def __init__(self, memory: dict, stack: dict):
+        super().__init__()
         # need st --> state we are dealing with
         self.heap = memory
         self.stack = stack
@@ -74,6 +76,7 @@ class Simulator(RustVisitor):
     def visitExternBlock(self, node: ExternBlock):
         # or I could visit the extern block, and add each function?
         node.program().accept(self)
+        return
 
     def visitAttribute(self, node: Attribute):
         pass
@@ -95,8 +98,6 @@ class Simulator(RustVisitor):
     def find_stack_key(self, target):
         if isinstance(target, IdentifierExpression):
             return target.name()
-        if isinstance(target.expression(), IdentifierExpression):
-            return target.expression().name()
         if isinstance(target, FieldAccessExpr):
             return self.find_stack_key(target.receiver())
         if isinstance(target, DereferenceExpr):
@@ -105,6 +106,8 @@ class Simulator(RustVisitor):
             return self.find_stack_key(target=target.expression())
         if isinstance(target, FunctionCallExpression):
             return self.find_stack_key(target.caller())
+        if isinstance(target.expression(), IdentifierExpression):
+            return target.expression().name()
 
     def visitAssignStmt(self, node: AssignStmt):
         newStack = copy.deepcopy(self.stack)
@@ -147,10 +150,13 @@ class Simulator(RustVisitor):
     def visitBlock(self, node: Block):
         # try:
         for stmt in node.statements():
-            stmt.accept(self)
+            stmt_result = stmt.accept(self)
+
+            if isinstance(stmt_result, tuple):
+                return stmt_result
         # except ReturnSignal as ret:
         #     raise ret
-        # return
+        return None
 
     def visitFunctionCall(self, node: FunctionCallExpression):
         callee = node.callee()
@@ -161,30 +167,32 @@ class Simulator(RustVisitor):
             if "print" in callee.name():
                 return None
 
+        if callee is None:
+            callee = caller
+
         if isinstance(caller, type(len)):
             if isinstance(callee, IdentifierExpression):
                 caller = None
             elif isinstance(callee, FieldAccessExpr):
-                caller = callee.receiver
+                caller = callee.receiver()
 
         if isinstance(callee, IdentifierExpression):
             callee = callee.name()
         elif isinstance(callee, FieldAccessExpr):
-            callee = callee.receiver().name()
-
-        if callee is None:
-            callee = caller
+            callee = callee.next().name()
 
         if callee in self.lib_funcs:
             func = self.libMap.get(callee)
+            print(func)
             if func is not None:
                 return func(caller=caller, visitor=self, args=args)
 
-        origFunc = self.funMap.get(callee.name())
+        origFunc = self.funMap.get(callee)
         newNode = copy.deepcopy(origFunc)
         if newNode is None:
-            newNode = self.funMap.get(callee.name())
-            print(callee.name())
+            print(callee)
+            newNode = self.funMap.get(callee)
+
         # self.stack.update({"self": node.caller})
         newStack = copy.deepcopy(self.stack)
         for i in range(0, len(newNode.params())):
@@ -212,7 +220,6 @@ class Simulator(RustVisitor):
 
     def visitIfStmt(self, node: IfStmt):
         if_result = node._condition.accept(self)
-
         if if_result:
             return node._then_branch.accept(self)
         else:
@@ -253,7 +260,7 @@ class Simulator(RustVisitor):
         if hasattr(node, "accept") and callable(node.accept):
             if node.value() is not None:
                 val = node.value().accept(self)
-        return val
+        return (True, val)
     
     def visitTopLevelVarDef(self, node: TopLevelVarDef):
         value = None
@@ -308,8 +315,28 @@ class Simulator(RustVisitor):
             return node.expression().accept(self)
 
     def visitCastExpression(self, node: CastExpression):
+        # print(node.expression())
+        # print(node.type())
 
-        return
+        type_of_cast = node.type()
+        cast_return_type = NoneType
+        if isinstance(type_of_cast[0], PointerType):
+            # print(node.type()[0].type())
+            # print(node.type()[0].mutable())
+            # print(node.type()[0].type().ptype())
+            cast_return_type = type_of_cast[0].type()
+            if isinstance(cast_return_type, UnknownType):
+                # print(cast_return_type.ptype())
+                unknown_type_name = cast_return_type.ptype()
+
+                states = self.get_state()
+                final_type = states.get(unknown_type_name)
+
+                new_node = copy.deepcopy(final_type)
+
+                return new_node
+
+        return cast_return_type
 
     def visitFieldAccessExpr(self, node: FieldAccessExpr):
         struct_value = node.receiver().accept(self)
@@ -451,14 +478,14 @@ class Simulator(RustVisitor):
         return identifier_val
 
     # TODO: Completely ignore this as these does not affect the answer.
-    def visitCastExpr(self, node: CastExpression):
-        # print(node.expr)
-        cast_result = node.expression().accept(self)
-        print(cast_result)
-        if isinstance(cast_result, FunctionCallExpression):
-            print(cast_result.caller())
-
-        return cast_result
+    # def visitCastExpr(self, node: CastExpression):
+    #     # print(node.expr)
+    #     cast_result = node.expression().accept(self)
+    #     print(cast_result)
+    #     if isinstance(cast_result, FunctionCallExpression):
+    #         print(cast_result.caller())
+    #
+    #     return cast_result
 
     def visitDereferenceExpr(self, node: DereferenceExpr):
         return node.expression().accept(self)

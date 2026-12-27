@@ -11,6 +11,7 @@ from rust.commons.RustASTTransformer import RustASTTransformer
 from rust.nodes.TopLevel import *
 from rust.nodes.Func import *
 from rust.visitors.Simulators import Simulator
+from rust.visitors.TypeChecker import TypeChecker
 
 
 def pretty_print_ast(node, indent=0, visited=None):
@@ -66,7 +67,9 @@ def setParents(node, parent=None, top_level_prog=None):
             setParents(value, node, top_level_prog)
 
 
-file_path = "./Benchmarks/avl/avl.rs"
+# file_path = "./Benchmarks/avl/avl_test.rs"
+file_path = "C:/Users/aqwan/Documents/GitHub/c2rust/Benchmarks/avl/avl_test.rs"
+
 with open(file_path, "r", encoding="utf-8") as f:
     rust_code = f.read()
 
@@ -85,7 +88,9 @@ transformer = RustASTTransformer()
 ast = transformer.visit(tree)
 setParents(ast)
 # checker = TypeChecker()
+
 # checker.visit(ast)
+
 heap = dict()
 stack = dict()
 # print("Running Preprocessor:")
@@ -121,7 +126,7 @@ print("Pretty AST:")
 
 pretty = pretty_print_ast(ast)
 # print(pretty)
-with open("ast_sim_output.txt", "w", encoding="utf-8") as f:
+with open("ast_test_sim_output.txt", "w", encoding="utf-8") as f:
     f.write(pretty)
 
 score = 0
@@ -135,3 +140,5 @@ valid_funcs = ["printf", "malloc", "free", "height", "max", "newNode", "rightRot
 for func_name in simulator.get_funcs().keys():
     assert (func_name in valid_funcs), f"Function name not in list: {func_name}"
 score += 1
+
+# total number of tests, and the number of passed tests
