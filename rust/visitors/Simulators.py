@@ -118,7 +118,8 @@ class Simulator(RustASTTransformer):
             target_original_val = newStack.get(target)
             if isinstance(target_original_val, StructLiteral):
                 for field in target_original_val.fields():
-                    if str.__eq__(field.name(), node.target().name()):
+                    # print(node.target().receiver())
+                    if str.__eq__(field.name(), node.target().next().name()):
                         field._value = value
             newStack.update({target : target_original_val})
         else:
@@ -183,24 +184,32 @@ class Simulator(RustASTTransformer):
 
         if callee in self.lib_funcs:
             func = self.libMap.get(callee)
-            print(func)
+            # print(func)
             if func is not None:
                 return func(caller=caller, visitor=self, args=args)
 
         origFunc = self.funMap.get(callee)
         newNode = copy.deepcopy(origFunc)
         if newNode is None:
-            print(callee)
+            # print(callee)
             newNode = self.funMap.get(callee)
 
         # self.stack.update({"self": node.caller})
+        print("calling function")
+        print(callee)
+        print(args)
         newStack = copy.deepcopy(self.stack)
         for i in range(0, len(newNode.params())):
             arVar = newNode.params()[i].name() #declarationInfo._name
             value = args[i].accept(self)
+            print(f"loop {i}")
+            print(arVar)
+            print((args[i], value))
             newStack.update({arVar : value})
         oldStack = self.stack
         self.stack = newStack
+        print("function local stack")
+        print(newStack)
 
         if isinstance(newNode, ExternFunctionDeclaration):
             result = newNode.accept(self)
@@ -332,9 +341,25 @@ class Simulator(RustASTTransformer):
                 states = self.get_state()
                 final_type = states.get(unknown_type_name)
 
-                new_node = copy.deepcopy(final_type)
+                if isinstance(final_type, StructDef):
+                    print("struct literal cast")
+                    field_types = final_type.fields()
+                    new_fields = []
+                    for field_type in field_types:
+                        field_value = None
+
+                        if isinstance(node.expression(), IntLiteral) and str(field_type.name()) == "key":
+                            field_value = node.expression().value()
+                            print(field_value)
+                        new_fields.append(StructLiteralField(name=field_type.name(), value=field_value))
+
+                    new_node = StructLiteral(name=unknown_type_name, fields=new_fields)
+                else:
+                    new_node = copy.deepcopy(final_type)
 
                 return new_node
+        elif isinstance(node.expression(), IntLiteral):
+            return node.expression().accept(self)
 
         return cast_return_type
 
@@ -346,9 +371,9 @@ class Simulator(RustASTTransformer):
                 if node.next().name() == field.name():
                     if hasattr(field.value(), "accept") and callable(field.value().accept):
                         return field.value().accept(self)
-                    return field.value()
+                    return field.name()
 
-        return
+        return struct_value
 
     def visitIntType(self, node):
         return node
@@ -413,6 +438,12 @@ class Simulator(RustASTTransformer):
         # self.stack
         return newNode
 
+    def visitStructField(self, node: StructLiteralField):
+
+        result = node.accept(self)
+
+        return result
+
     def visitCompoundAssignment(self, node:CompoundAssignment):
         operation = node.op[0]
         assign_Stmt = AssignStmt(target=node.target, value=BinaryExpression(left=node.target, op=operation, right=node.value))
@@ -429,6 +460,16 @@ class Simulator(RustASTTransformer):
             b = None
         # range is more complicated due to there being an = operator. I can forget about this case for now.
         # Now, I need to write out the cases for each operator.
+        print("boolean operation")
+        print(node.left().name())
+        print(a)
+        print(node.right())
+        print(b)
+
+        if isinstance(b, StructLiteral):
+            for field_type in b.fields():
+                if str(field_type.name()) == "key":
+                    b = field_type.value()
 
         if operator == '+':
             return a + b

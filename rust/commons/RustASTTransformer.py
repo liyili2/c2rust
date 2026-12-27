@@ -143,7 +143,7 @@ class RustASTTransformer(RustVisitor):
 
     def visitStructField(self, ctx):
         name_token = ctx.Identifier()
-        name = name_token.getText() if name_token else "<missing>"
+        name = name_token #.getText() if name_token else "<missing>"
         dtype = self.visit(ctx.typeExpression())
         v = self.visit(ctx.visibility()) if ctx.visibility() else None
         return StructField(name, dtype=dtype, visibility=v) # This needs to be rewritten
